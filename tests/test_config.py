@@ -38,6 +38,35 @@ def test_invalid_configs(text, message):
         parse_config(text)
 
 
+@pytest.mark.parametrize(
+    "text, line, message",
+    [
+        ("# note\n\n[extra]\n", 3, "unknown section"),
+        ("[settings]\n# note\ncolour = 1\n", 3, "unknown setting"),
+        ("[settings]\nsettings = 1\n", 2, "unknown setting"),
+        ("[[rule]]\nname = 'a'\n[name]\n", 3, "unknown section"),
+        ("\nsettings.on_conflict = 'replace'\n", 2, "on_conflict"),
+        ("[settings]\ninclude_hidden = 'yes'\n", 2, "include_hidden"),
+        ("[settings]\n'on_conflict' = 'replace'\n", 2, "on_conflict"),
+        ("[settings]\nexclude = [\n    42,\n]\n", 2, "exclude"),
+        ("\n[rule]\ndestination = 'x'\n", 2, "[[rule]]"),
+        ("[[rule]]\nname = '''one\n[[rule]]\n'''\ndestination = 'x'\n"
+         "# [[rule]]\n  [[ rule ]] # second\nname = 'Pics'\n", 7, "Pics"),
+    ],
+)
+def test_config_errors_point_to_setting_or_rule(tmp_path, text, line, message):
+    source = tmp_path / CONFIG_FILENAME
+    with pytest.raises(ConfigError) as error:
+        parse_config(text, source)
+    assert str(error.value).startswith(f"{source}:{line}: ")
+    assert message in str(error.value)
+
+
+def test_missing_rules_has_no_made_up_location():
+    with pytest.raises(ConfigError, match="^built-in config: no rules"):
+        parse_config("# no rules\n")
+
+
 def test_find_config_falls_back_to_defaults(tmp_path):
     assert find_config(tmp_path).source is None
 
