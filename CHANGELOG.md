@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Configuration errors point to the line of the invalid setting or rule table.
 - `exclude` patterns, under `[settings]` (applies to every rule) and per rule.
 - Built-in rules now skip unfinished downloads (`*.part`, `*.crdownload`, `*.download`), `*.tmp` and Office lock files (`~$*`).
 

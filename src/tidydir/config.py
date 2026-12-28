@@ -78,6 +78,41 @@ class Config:
     source: Path | None = None  # None means the built-in defaults
 
 
+def _location(text: str, where: str, key: str, *, setting: bool = False, rule: int = 0) -> str:
+    """Find a setting or table in already valid TOML, only on the error path.
+
+    tomllib doesn't retain positions. Read one complete statement at a time
+    so a header inside a multiline value can't count as another rule.
+    """
+    start = 1
+    statement = ""
+    table = None
+    for number, line in enumerate(text.split("\n"), 1):
+        statement += line + "\n"
+        try:
+            item = tomllib.loads(statement)
+        except tomllib.TOMLDecodeError:
+            continue  # More lines needed to finish this value.
+        header = statement.lstrip().startswith("[")
+        if header:
+            table = next(iter(item))
+        if setting:
+            settings = item.get("settings") if header or table is None else None
+            found = (isinstance(settings, dict) and key in settings) or (
+                not header and table == "settings" and key in item
+            )
+        elif rule and statement.lstrip().startswith("[[") and key in item:
+            rule -= 1
+            found = rule == 0
+        else:
+            found = (header or table is None) and key in item
+        if found:
+            return f"{where}:{start}"
+        statement = ""
+        start = number + 1
+    return where
+
+
 def parse_config(text: str, source: Path | None = None) -> Config:
     where = str(source) if source else "built-in config"
     try:
@@ -87,37 +122,47 @@ def parse_config(text: str, source: Path | None = None) -> Config:
 
     unknown = set(data) - {"settings", "rule"}
     if unknown:
-        raise ConfigError(f"{where}: unknown section(s) {', '.join(sorted(unknown))}")
+        at = _location(text, where, min(unknown))
+        raise ConfigError(f"{at}: unknown section(s) {', '.join(sorted(unknown))}")
 
     raw_settings = data.get("settings", {})
     if not isinstance(raw_settings, dict):
-        raise ConfigError(f"{where}: [settings] must be a table")
+        at = _location(text, where, "settings")
+        raise ConfigError(f"{at}: [settings] must be a table")
     unknown = set(raw_settings) - {"include_hidden", "on_conflict", "exclude"}
     if unknown:
-        raise ConfigError(f"{where}: unknown setting(s) {', '.join(sorted(unknown))}")
+        at = _location(text, where, min(unknown), setting=True)
+        raise ConfigError(f"{at}: unknown setting(s) {', '.join(sorted(unknown))}")
     include_hidden = raw_settings.get("include_hidden", False)
     if not isinstance(include_hidden, bool):
-        raise ConfigError(f"{where}: include_hidden must be true or false")
+        at = _location(text, where, "include_hidden", setting=True)
+        raise ConfigError(f"{at}: include_hidden must be true or false")
     on_conflict = raw_settings.get("on_conflict", "rename")
     if on_conflict not in CONFLICT_POLICIES:
-        raise ConfigError(f"{where}: on_conflict must be one of {', '.join(CONFLICT_POLICIES)}")
+        at = _location(text, where, "on_conflict", setting=True)
+        raise ConfigError(f"{at}: on_conflict must be one of {', '.join(CONFLICT_POLICIES)}")
 
     try:
         exclude = parse_globs(raw_settings["exclude"]) if "exclude" in raw_settings else ()
     except RuleError as exc:
-        raise ConfigError(f"{where}: [settings] {exc}") from exc
+        at = _location(text, where, "exclude", setting=True)
+        raise ConfigError(f"{at}: [settings] {exc}") from exc
 
     raw_rules = data.get("rule", [])
     if not isinstance(raw_rules, list):
-        raise ConfigError(f"{where}: rules must be written as [[rule]] tables")
+        at = _location(text, where, "rule")
+        raise ConfigError(f"{at}: rules must be written as [[rule]] tables")
     if not raw_rules:
         raise ConfigError(f"{where}: no rules defined (add a [[rule]] table)")
-    try:
-        rules = tuple(Rule.from_dict(raw, i) for i, raw in enumerate(raw_rules, 1))
-    except RuleError as exc:
-        raise ConfigError(f"{where}: {exc}") from exc
+    rules = []
+    for i, raw in enumerate(raw_rules, 1):
+        try:
+            rules.append(Rule.from_dict(raw, i))
+        except RuleError as exc:
+            at = _location(text, where, "rule", rule=i)
+            raise ConfigError(f"{at}: {exc}") from exc
 
-    return Config(rules, Settings(include_hidden, on_conflict, exclude), source)
+    return Config(tuple(rules), Settings(include_hidden, on_conflict, exclude), source)
 
 
 def load_config(path: Path) -> Config:
